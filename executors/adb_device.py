@@ -119,7 +119,12 @@ class AdbDevice:
         for _ in range(3):
             # 先删除旧文件，防止上一次 dump 的残留 XML 被误读为当前页面。
             self.shell("rm -f /sdcard/ui.xml")
-            dump_out = self.shell("uiautomator dump /sdcard/ui.xml")
+            # Bound the Android process too: killing only host adb leaves a
+            # stuck accessibility client that blocks subsequent channels.
+            dump_command = "uiautomator dump /sdcard/ui.xml"
+            if self.serial.startswith("emulator-"):
+                dump_command = "toybox timeout -k 2 15 " + dump_command
+            dump_out = self.shell(dump_command, timeout=20)
             time.sleep(1.2)
             code, xml = _run(
                 [self.adb, "-s", self.serial, "shell", "cat /sdcard/ui.xml"],

@@ -902,6 +902,45 @@ class GenericDeviceDriverTests(unittest.TestCase):
         blocked, _ = driver._blocked([{"text": "隐私政策", "desc": ""}])
         self.assertFalse(blocked)
 
+    @patch("executors.markets.generic.time.sleep", return_value=None)
+    def test_baidu_busy_detail_is_retried_and_kept_as_unconfirmed(self, _sleep):
+        from executors.markets.generic import BaiduDeviceDriver
+        device = MagicMock()
+        nodes = [{"package": "com.baidu.appsearch", "text": "网络君有点忙，再试试吧~~", "desc": ""},
+                 {"package": "com.baidu.appsearch", "text": "立即重试", "desc": "", "cx": 50, "cy": 100}]
+        device.nodes.return_value = nodes
+        device.screenshot.return_value = True
+        result = BaiduDeviceDriver(device)._read_opened_detail('com.jd.tobs', '京东小企', 'data/screenshots', nodes)
+        self.assertFalse(result['ok'])
+        self.assertIn('网络繁忙', result['detail'])
+        self.assertIn('不能据此判定未上架', result['detail'])
+        device.tap.assert_called_once_with(50, 100)
+
+    @patch("executors.markets.generic.time.sleep", return_value=None)
+    def test_previous_client_crash_dialog_does_not_block_next_market(self, _sleep):
+        device = MagicMock()
+        target = [{"package": "com.heytap.market", "text": "示例应用"}]
+        device.nodes.side_effect = [
+            [{"package": "android", "rid": "android:id/aerr_close", "text": "关闭应用",
+              "cx": 100, "cy": 200}], target,
+        ]
+        nodes = GenericStoreDriver(device)._wait_for_nodes(package="com.heytap.market")
+        self.assertEqual(target, nodes)
+        device.tap.assert_called_once_with(100, 200)
+
+    @patch("executors.markets.generic.time.sleep", return_value=None)
+    def test_oppo_accepts_legacy_title_only_for_matching_package(self, _sleep):
+        device = MagicMock()
+        device.screenshot.return_value = False
+        nodes = [{"package": "com.heytap.market", "text": "京东企业金融", "desc": ""},
+                 {"package": "com.heytap.market", "text": "版本 8.0.2", "desc": ""},
+                 {"package": "com.heytap.market", "text": "京东拓宏信息技术有限公司", "desc": ""}]
+        driver = OppoDeviceDriver(device)
+        result = driver._read_opened_detail("com.jd.tobs", "京东小企", "data/screenshots", nodes)
+        self.assertEqual("8.0.2", result["version"])
+        device.nodes.return_value = nodes
+        self.assertIsNone(driver._read_opened_detail("com.other.app", "其他应用", "data/screenshots", nodes))
+
     def test_explicit_consent_page_is_left_for_user(self):
         driver = GenericStoreDriver(object())
         blocked, reason = driver._blocked([{"text": "请阅读隐私政策", "desc": ""},

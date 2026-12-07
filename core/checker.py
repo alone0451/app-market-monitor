@@ -266,6 +266,14 @@ def run_check(trigger: str = "manual", app_ids=None, market_ids=None):
                                         "百度客户端优先复核未完成，已使用官方网页备用："
                                         + device_res.detail + "；" + (web_res.detail or "")
                                     )
+                                    if device_res.status == "need_review" and web_res.status == "offline":
+                                        # A failed package deep link plus an empty name search
+                                        # does not prove that a renamed app was removed.
+                                        web_res.status = "need_review"
+                                        web_res.detail += "；未取得足以确认上架状态的证据，待复核"
+                                    if web_res.status != "ok" and (device_res.extra or {}).get("screenshot"):
+                                        web_res.extra = dict(web_res.extra or {})
+                                        web_res.extra["screenshot"] = device_res.extra["screenshot"]
                                 res = web_res
                         else:
                             if m["adapter"] in _DEVICE_ADAPTERS:

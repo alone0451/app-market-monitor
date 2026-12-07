@@ -43,6 +43,14 @@ _REGION_UNAVAILABLE_WORDS = (
 )
 
 
+def target_titles(package_name: str, app_name: str) -> set[str]:
+    # The current in-app privacy policy records this package's brand rename.
+    titles = {app_name}
+    if package_name == "com.jd.tobs":
+        titles.add("京东企业金融")
+    return titles
+
+
 def parse_version(texts: list[str]) -> str:
     """Parse a labelled app version without mistaking dates or download counts."""
     cleaned = [str(value).strip() for value in texts if str(value).strip()]
@@ -302,6 +310,15 @@ class GenericStoreDriver:
         last = []
         for _ in range(attempts):
             last = self.dev.nodes(self.dev.dump_ui())
+            crash_close = next((node for node in last
+                                if node.get("rid") == "android:id/aerr_close"
+                                and node.get("text") in ("关闭应用", "Close app")), None)
+            if crash_close:
+                # A previous vendor-client crash dialog overlays every later
+                # channel. Closing this system error is not consent/login.
+                self.dev.tap(crash_close["cx"], crash_close["cy"])
+                time.sleep(delay)
+                continue
             if not last:
                 time.sleep(delay)
                 continue
@@ -318,7 +335,7 @@ class GenericStoreDriver:
         uri = self.detail_scheme.format(package_name=package_name)
         self.dev.shell(f"am force-stop {self.package}")
         output = self.dev.shell(
-            f"am start -S -W -a android.intent.action.VIEW -d '{uri}' -p {self.package}",
+            f"am start -a android.intent.action.VIEW -d '{uri}' -p {self.package}",
             timeout=30,
         )
         failed = any(word in output for word in ("Error:", "unable to resolve", "does not exist"))
@@ -330,6 +347,7 @@ class GenericStoreDriver:
     def _read_opened_detail(self, package_name: str, app_name: str,
                             screenshot_dir: str, nodes: list[dict]):
         """Read a directly opened detail page, revealing folded metadata if needed."""
+        titles = target_titles(package_name, app_name)
         page_packages = {node.get("package") for node in nodes if node.get("package")}
         if page_packages and self.package not in page_packages:
             return None
@@ -356,7 +374,7 @@ class GenericStoreDriver:
             values = [value.strip() for node in current_nodes
                       for value in (node.get("text", ""), node.get("desc", ""))
                       if value and value.strip()]
-            if app_name and any(app_name in value for value in values):
+            if any(title and title in value for title in titles for value in values):
                 return True
             return bool(package_name and any(package_name in value for value in values))
 
@@ -379,7 +397,7 @@ class GenericStoreDriver:
             prominent = [value for node in current_nodes
                          for value in (node.get("text", ""), node.get("desc", ""))
                          if value][:8]
-            if any(app_name in value for value in prominent):
+            if any(title and title in value for title in titles for value in prominent):
                 return True
             texts = [value for node in current_nodes
                      for value in (node.get("text", ""), node.get("desc", ""))
@@ -389,7 +407,7 @@ class GenericStoreDriver:
             # but do not accept an arbitrary recommendation containing the name.
             title_ids = ("package_detail_title", "downloader_app_name", "app_name",
                          "detail_title", "app_title")
-            if any(app_name in (node.get("text", "") or node.get("desc", ""))
+            if any(any(title and title in (node.get("text", "") or node.get("desc", "")) for title in titles)
                    and any(token in node.get("rid", "") for token in title_ids)
                    for node in current_nodes):
                 return True
@@ -635,13 +653,16 @@ class OppoDeviceDriver(GenericStoreDriver):
     def _read_opened_detail(self, package_name: str, app_name: str,
                             screenshot_dir: str, nodes: list[dict]):
         """Read OPPO 12.x using stable resource IDs, not ambiguous detail text."""
+        # This package was renamed; OPPO still publishes its former title.
+        # Keep aliases tied to the exact package instead of accepting any title.
+        titles = target_titles(package_name, app_name)
         page_packages = {node.get("package") for node in nodes if node.get("package")}
         if page_packages and self.package not in page_packages:
             return None
         prominent = [value for node in nodes
                      for value in (node.get("text", ""), node.get("desc", ""))
                      if value][:12]
-        if not any(app_name in value for value in prominent):
+        if not any(title and title in value for title in titles for value in prominent):
             # 详情页可能仍在加载：先重试几次，再决定是否放弃直达路径。
             for _ in range(3):
                 time.sleep(1.5)
@@ -649,7 +670,7 @@ class OppoDeviceDriver(GenericStoreDriver):
                 prominent = [value for node in nodes
                              for value in (node.get("text", ""), node.get("desc", ""))
                              if value][:12]
-                if any(app_name in value for value in prominent):
+                if any(title and title in value for title in titles for value in prominent):
                     break
             else:
                 return None
@@ -981,6 +1002,17 @@ class BaiduDeviceDriver(GenericStoreDriver):
 
     def _read_opened_detail(self, package_name: str, app_name: str,
                             screenshot_dir: str, nodes: list[dict]):
+        if "网络君有点忙" in self._page_text(nodes):
+            retry = self._best_node(nodes, text_words=("立即重试",), id_words=())
+            if retry:
+                self.dev.tap(retry["cx"], retry["cy"])
+                time.sleep(3)
+                nodes = self._wait_for_nodes(package=self.package)
+            if "网络君有点忙" in self._page_text(nodes):
+                return self._result(
+                    False, "百度手机助手详情接口显示网络繁忙，重试后仍未取得目标应用详情；不能据此判定未上架",
+                    screenshot_dir,
+                )
         # 百度客户端的详情深链在部分版本会恢复上一次的截图查看器，
         # 该页面只有 ImageView，不能作为应用详情证据。退回一层后再读取
         # 带有应用名、版本信息和上线日期的详情页。
